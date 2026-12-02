@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StudentAssistantApp(tasks: List<StudyTask> = sampleTasks) {
     var page by remember { mutableStateOf("list") }
@@ -51,10 +52,7 @@ fun StudentAssistantApp(tasks: List<StudyTask> = sampleTasks) {
 
     Scaffold(
         topBar = {
-            @OptIn(ExperimentalMaterial3Api::class)
-            @Composable
-            fun Toolbar() {
-                TopAppBar(
+            TopAppBar(
                     title = { Text(when(page) {
                         "details" -> "Подробности задачи"
                         "add" -> "Добавление задачи"
@@ -66,8 +64,6 @@ fun StudentAssistantApp(tasks: List<StudyTask> = sampleTasks) {
                         }
                     }
                 )
-            }
-            Toolbar()
         }
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
