@@ -90,8 +90,6 @@ fun TaskListScreen(
         Spacer(Modifier.height(12.dp))
         if (tasks.isEmpty()) {
             Text("Список пуст")
-            Spacer(Modifier.height(8.dp))
-            Button(onClick = onAdd) { Text("Добавить задачу") }
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(tasks, key = { it.id }) { task ->
