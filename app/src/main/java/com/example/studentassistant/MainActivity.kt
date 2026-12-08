@@ -3,83 +3,271 @@ package com.example.studentassistant
 import android.app.DatePickerDialog
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
-import com.example.studentassistant.data.model.TaskPriority
-import com.example.studentassistant.data.entity.TaskEntity
-import com.example.studentassistant.data.entity.SubjectEntity
-import androidx.compose.ui.Alignment
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.studentassistant.data.StudentAssistantDatabase
+import com.example.studentassistant.data.dao.SubjectDao
+import com.example.studentassistant.data.entity.SubjectEntity
+import com.example.studentassistant.data.entity.TaskEntity
+import com.example.studentassistant.data.model.TaskPriority
+import com.example.studentassistant.data.repository.StudentAssistantRepository
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 
-data class StudyTask(
-    val id: Int,
+private enum class AppPage {
+    LIST,
+    DETAILS,
+    EDITOR
+}
+
+private data class InitialTask(
     val title: String,
     val subject: String,
-    val deadline: String,
-    val completed: Boolean
+    val date: LocalDate,
+    val completed: Boolean,
+    val priority: TaskPriority
 )
 
-val sampleTasks = listOf(
-    StudyTask(1, "Подготовить доклад", "История", "10.12.2026", false),
-    StudyTask(2, "Решить задачи", "Математика", "11.12.2026", true),
-    StudyTask(3, "Прочитать главу", "Литература", "12.12.2026", false),
-    StudyTask(4, "Сделать презентацию", "Информатика", "13.12.2026", false),
-    StudyTask(5, "Выучить слова", "Английский язык", "14.12.2026", true)
+private val initialTasks = listOf(
+    InitialTask("Подготовить доклад", "История", LocalDate.of(2026, 12, 10), false, TaskPriority.HIGH),
+    InitialTask("Решить задачи", "Математика", LocalDate.of(2026, 12, 11), true, TaskPriority.MEDIUM),
+    InitialTask("Прочитать главу", "Литература", LocalDate.of(2026, 12, 12), false, TaskPriority.LOW),
+    InitialTask("Сделать презентацию", "Информатика", LocalDate.of(2026, 12, 13), false, TaskPriority.HIGH),
+    InitialTask("Выучить слова", "Английский язык", LocalDate.of(2026, 12, 14), true, TaskPriority.MEDIUM)
 )
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme { StudentAssistantApp() }
+            MaterialTheme {
+                StudentAssistantApp()
+            }
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StudentAssistantApp(tasks: List<StudyTask> = sampleTasks) {
-    var page by remember { mutableStateOf("list") }
-    var selectedTask by remember { mutableStateOf<StudyTask?>(null) }
+fun StudentAssistantApp() {
+    val context = LocalContext.current
+    val repository = remember(context) {
+        val database = StudentAssistantDatabase.getInstance(context)
+        StudentAssistantRepository(
+            taskDao = database.taskDao(),
+            subjectDao = database.subjectDao()
+        )
+    }
 
-    fun goBack() { page = "list" }
-    BackHandler(enabled = page != "list") { goBack() }
+    val tasks by repository.observeTasks().collectAsState(initial = emptyList())
+    val subjects by repository.observeSubjects().collectAsState(initial = emptyList())
+    val scope = rememberCoroutineScope()
+
+    var isInitializing by remember { mutableStateOf(true) }
+    var page by remember { mutableStateOf(AppPage.LIST) }
+    var selectedTaskId by remember { mutableStateOf<Long?>(null) }
+
+    LaunchedEffect(repository) {
+        if (repository.observeTasks().first().isEmpty()) {
+            val knownSubjects = repository.observeSubjects().first()
+                .associateBy { it.name.trim().lowercase() }
+                .toMutableMap()
+
+            val subjectIds = mutableMapOf<String, Long>()
+            initialTasks.map { it.subject }.distinct().forEach { subjectName ->
+                val key = subjectName.trim().lowercase()
+                val existing = knownSubjects[key]
+                val subjectId = if (existing != null) {
+                    existing.id
+                } else {
+                    val insertedId = repository.addSubject(subjectName)
+                    if (insertedId > 0L) {
+                        knownSubjects[key] = SubjectEntity(
+                            id = insertedId,
+                            name = subjectName
+                        )
+                        insertedId
+                    } else {
+                        repository.observeSubjects().first()
+                            .first { it.name.trim().equals(subjectName, ignoreCase = true) }
+                            .id
+                    }
+                }
+                subjectIds[subjectName] = subjectId
+            }
+
+            initialTasks.forEach { initial ->
+                repository.addTask(
+                    TaskEntity(
+                        title = initial.title,
+                        subjectId = subjectIds.getValue(initial.subject),
+                        deadlineEpochDay = initial.date.toEpochDay(),
+                        isCompleted = initial.completed,
+                        priority = initial.priority
+                    )
+                )
+            }
+        }
+        isInitializing = false
+    }
+
+    val selectedTask = tasks.firstOrNull { it.id == selectedTaskId }
+
+    fun goBack() {
+        page = if (page == AppPage.EDITOR && selectedTaskId != null) {
+            AppPage.DETAILS
+        } else {
+            AppPage.LIST
+        }
+    }
+
+    BackHandler(enabled = page != AppPage.LIST) {
+        goBack()
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                    title = { Text(when(page) {
-                        "details" -> "Подробности задачи"
-                        "add" -> "Добавление задачи"
-                        else -> "Помощник студента"
-                    }) },
-                    navigationIcon = {
-                        if (page != "list") {
-                            TextButton(onClick = { goBack() }) { Text("Назад") }
+                title = {
+                    Text(
+                        when (page) {
+                            AppPage.LIST -> "Помощник студента"
+                            AppPage.DETAILS -> "Подробности задачи"
+                            AppPage.EDITOR -> if (selectedTaskId == null) {
+                                "Добавление задачи"
+                            } else {
+                                "Редактирование задачи"
+                            }
+                        }
+                    )
+                },
+                navigationIcon = {
+                    if (page != AppPage.LIST) {
+                        TextButton(onClick = { goBack() }) {
+                            Text("Назад")
                         }
                     }
-                )
+                }
+            )
         }
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
-            when(page) {
-                "details" -> selectedTask?.let { TaskDetails(it) }
-                "add" -> AddTaskForm(onBack = { goBack() })
-                else -> TaskListScreen(tasks, onOpen = {
-                    selectedTask = it
-                    page = "details"
-                }, onAdd = { page = "add" })
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentAlignment = if (isInitializing) Alignment.Center else Alignment.TopStart
+        ) {
+            if (isInitializing) {
+                CircularProgressIndicator()
+            } else {
+                when (page) {
+                    AppPage.LIST -> TaskListScreen(
+                        tasks = tasks,
+                        subjects = subjects,
+                        onOpen = { task ->
+                            selectedTaskId = task.id
+                            page = AppPage.DETAILS
+                        },
+                        onAdd = {
+                            selectedTaskId = null
+                            page = AppPage.EDITOR
+                        },
+                        onCompletedChange = { taskId, completed ->
+                            scope.launch {
+                                repository.setTaskCompleted(taskId, completed)
+                            }
+                        }
+                    )
+
+                    AppPage.DETAILS -> {
+                        if (selectedTask != null) {
+                            TaskDetails(
+                                task = selectedTask,
+                                subject = subjects.firstOrNull { it.id == selectedTask.subjectId },
+                                onEdit = { page = AppPage.EDITOR },
+                                onCompletedChange = { completed ->
+                                    scope.launch {
+                                        repository.setTaskCompleted(selectedTask.id, completed)
+                                    }
+                                }
+                            )
+                        } else {
+                            page = AppPage.LIST
+                        }
+                    }
+
+                    AppPage.EDITOR -> TaskEditorForm(
+                        subjects = subjects,
+                        initialTask = selectedTask,
+                        onAddSubject = { name ->
+                            scope.launch {
+                                repository.addSubject(name)
+                            }
+                        },
+                        onSave = { title, subjectId, deadlineEpochDay, priority ->
+                            scope.launch {
+                                val task = TaskEntity(
+                                    id = selectedTask?.id ?: 0L,
+                                    title = title,
+                                    subjectId = subjectId,
+                                    deadlineEpochDay = deadlineEpochDay,
+                                    isCompleted = selectedTask?.isCompleted ?: false,
+                                    priority = priority
+                                )
+                                if (task.id == 0L) {
+                                    repository.addTask(task)
+                                } else {
+                                    repository.updateTask(task)
+                                }
+                                page = AppPage.LIST
+                                selectedTaskId = null
+                            }
+                        },
+                        onCancel = { goBack() }
+                    )
+                }
             }
         }
     }
@@ -87,24 +275,56 @@ fun StudentAssistantApp(tasks: List<StudyTask> = sampleTasks) {
 
 @Composable
 fun TaskListScreen(
-    tasks: List<StudyTask>,
-    onOpen: (StudyTask) -> Unit,
-    onAdd: () -> Unit
+    tasks: List<TaskEntity>,
+    subjects: List<SubjectEntity>,
+    onOpen: (TaskEntity) -> Unit,
+    onAdd: () -> Unit,
+    onCompletedChange: (Long, Boolean) -> Unit
 ) {
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Button(onClick = onAdd) { Text("Добавить задачу") }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp)
+    ) {
+        Button(
+            onClick = onAdd,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Добавить задачу")
+        }
+
         Spacer(Modifier.height(12.dp))
+
         if (tasks.isEmpty()) {
             Text("Список пуст")
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 items(tasks, key = { it.id }) { task ->
-                    Card(Modifier.fillMaxWidth().clickable { onOpen(task) }) {
-                        Column(Modifier.padding(16.dp)) {
-                            Text(task.title, style = MaterialTheme.typography.titleMedium)
-                            Text("Предмет: ${task.subject}")
-                            Text("Срок: ${task.deadline}")
-                            Text(if (task.completed) "Выполнена" else "Не выполнена")
+                    val subjectName = subjects.firstOrNull { it.id == task.subjectId }?.name
+                        ?: "Без предмета"
+
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpen(task) }
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                task.title,
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text("Предмет: $subjectName")
+                            Text("Срок: ${LocalDate.ofEpochDay(task.deadlineEpochDay)}")
+                            TaskPriorityBadge(task.priority)
+                            TaskCompletionToggle(
+                                completed = task.isCompleted,
+                                onCompletedChange = { onCompletedChange(task.id, it) }
+                            )
                         }
                     }
                 }
@@ -114,45 +334,36 @@ fun TaskListScreen(
 }
 
 @Composable
-fun TaskDetails(task: StudyTask) {
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(task.title, style = MaterialTheme.typography.headlineSmall)
-        Text("Предмет: ${task.subject}")
-        Text("Срок выполнения: ${task.deadline}")
-        Text("Статус: ${if (task.completed) "Выполнена" else "Не выполнена"}")
+fun TaskDetails(
+    task: TaskEntity,
+    subject: SubjectEntity?,
+    onEdit: () -> Unit,
+    onCompletedChange: (Boolean) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            task.title,
+            style = MaterialTheme.typography.headlineSmall
+        )
+        Text("Предмет: ${subject?.name ?: "Без предмета"}")
+        Text("Срок выполнения: ${LocalDate.ofEpochDay(task.deadlineEpochDay)}")
+        TaskPriorityBadge(task.priority)
+        TaskCompletionToggle(
+            completed = task.isCompleted,
+            onCompletedChange = onCompletedChange
+        )
+        Button(
+            onClick = onEdit,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Редактировать задачу")
+        }
     }
-}
-
-@Composable
-fun AddTaskForm(onBack: () -> Unit) {
-    var title by remember { mutableStateOf("") }
-    var subject by remember { mutableStateOf("") }
-    var deadline by remember { mutableStateOf(LocalDate.now()) }
-    val context = LocalContext.current
-
-    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Название") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = subject, onValueChange = { subject = it }, label = { Text("Предмет") }, modifier = Modifier.fillMaxWidth())
-        Text("Срок: ${deadline.dayOfMonth.toString().padStart(2, '0')}.${deadline.monthValue.toString().padStart(2, '0')}.${deadline.year}")
-        Button(onClick = {
-            DatePickerDialog(context, { _, year, month, day ->
-                deadline = LocalDate.of(year, month + 1, day)
-            }, deadline.year, deadline.monthValue - 1, deadline.dayOfMonth).show()
-        }) { Text("Выбрать дату") }
-        Button(onClick = { /* Этап 1: сохранение не реализовано */ }) { Text("Сохранить") }
-        TextButton(onClick = onBack) { Text("Назад к списку") }
-    }
-}
-
-// -----------------------------------------------------------------------------
-// Компоненты второго модуля: предметы, приоритеты, статусы и редактирование.
-// Размещены в существующем MainActivity.kt, чтобы не создавать новые каталоги.
-// -----------------------------------------------------------------------------
-
-enum class CompletionFilter(val title: String) {
-    ALL("Все"),
-    ACTIVE("Активные"),
-    COMPLETED("Выполненные")
 }
 
 @Composable
@@ -180,7 +391,10 @@ fun SubjectPickerField(
             Text("Предмет: $selectedName")
         }
 
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
             if (allowEmpty) {
                 DropdownMenuItem(
                     text = { Text("Без предмета") },
@@ -254,50 +468,16 @@ fun SubjectPickerField(
                             }
                         }
                     }
-                ) { Text("Добавить") }
+                ) {
+                    Text("Добавить")
+                }
             },
             dismissButton = {
-                TextButton(onClick = { showAddDialog = false }) { Text("Отмена") }
+                TextButton(onClick = { showAddDialog = false }) {
+                    Text("Отмена")
+                }
             }
         )
-    }
-}
-
-@Composable
-fun SubjectFilterField(
-    subjects: List<SubjectEntity>,
-    selectedSubjectId: Long?,
-    onSubjectSelected: (Long?) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    var expanded by remember { mutableStateOf(false) }
-    val selectedName = subjects.firstOrNull { it.id == selectedSubjectId }?.name
-        ?: "Все предметы"
-
-    Column(modifier = modifier) {
-        OutlinedButton(
-            onClick = { expanded = true },
-            modifier = Modifier.fillMaxWidth()
-        ) { Text(selectedName) }
-
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(
-                text = { Text("Все предметы") },
-                onClick = {
-                    onSubjectSelected(null)
-                    expanded = false
-                }
-            )
-            subjects.forEach { subject ->
-                DropdownMenuItem(
-                    text = { Text(subject.name) },
-                    onClick = {
-                        onSubjectSelected(subject.id)
-                        expanded = false
-                    }
-                )
-            }
-        }
     }
 }
 
@@ -353,38 +533,11 @@ fun TaskCompletionToggle(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Checkbox(checked = completed, onCheckedChange = onCompletedChange)
-        Text(if (completed) "Выполнена" else "Не выполнена")
-    }
-}
-
-@Composable
-fun TaskListFilterBar(
-    subjects: List<SubjectEntity>,
-    selectedSubjectId: Long?,
-    onSubjectSelected: (Long?) -> Unit,
-    selectedCompletionFilter: CompletionFilter,
-    onCompletionFilterSelected: (CompletionFilter) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        SubjectFilterField(
-            subjects = subjects,
-            selectedSubjectId = selectedSubjectId,
-            onSubjectSelected = onSubjectSelected
+        Checkbox(
+            checked = completed,
+            onCheckedChange = onCompletedChange
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            CompletionFilter.values().forEach { filter ->
-                FilterChip(
-                    selected = selectedCompletionFilter == filter,
-                    onClick = { onCompletionFilterSelected(filter) },
-                    label = { Text(filter.title) }
-                )
-            }
-        }
+        Text(if (completed) "Выполнена" else "Не выполнена")
     }
 }
 
@@ -417,8 +570,7 @@ fun TaskEditorForm(
 
     Column(
         modifier = modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
+            .fillMaxSize()
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -461,7 +613,9 @@ fun TaskEditorForm(
                 ).show()
             },
             modifier = Modifier.fillMaxWidth()
-        ) { Text("Выбрать дату") }
+        ) {
+            Text("Выбрать дату")
+        }
 
         Button(
             onClick = {
@@ -481,7 +635,8 @@ fun TaskEditorForm(
         TextButton(
             onClick = onCancel,
             modifier = Modifier.fillMaxWidth()
-        ) { Text("Отмена") }
+        ) {
+            Text("Отмена")
+        }
     }
 }
-
