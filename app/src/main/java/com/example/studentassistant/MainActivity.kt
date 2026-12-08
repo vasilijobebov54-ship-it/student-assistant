@@ -273,6 +273,131 @@ fun StudentAssistantApp() {
     }
 }
 
+enum class CompletionFilter(val title: String) {
+    ALL("Все"),
+    ACTIVE("Активные"),
+    COMPLETED("Выполненные")
+}
+
+@Composable
+fun SubjectFilterField(
+    subjects: List<SubjectEntity>,
+    selectedSubjectId: Long?,
+    onSubjectSelected: (Long?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selectedName = subjects.firstOrNull { it.id == selectedSubjectId }?.name
+        ?: "Все предметы"
+
+    Column(modifier = modifier) {
+        OutlinedButton(
+            onClick = { expanded = true },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(selectedName)
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            DropdownMenuItem(
+                text = { Text("Все предметы") },
+                onClick = {
+                    onSubjectSelected(null)
+                    expanded = false
+                }
+            )
+            subjects.forEach { subject ->
+                DropdownMenuItem(
+                    text = { Text(subject.name) },
+                    onClick = {
+                        onSubjectSelected(subject.id)
+                        expanded = false
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun TaskListFilterBar(
+    subjects: List<SubjectEntity>,
+    selectedSubjectId: Long?,
+    onSubjectSelected: (Long?) -> Unit,
+    selectedCompletionFilter: CompletionFilter,
+    onCompletionFilterSelected: (CompletionFilter) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        SubjectFilterField(
+            subjects = subjects,
+            selectedSubjectId = selectedSubjectId,
+            onSubjectSelected = onSubjectSelected
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CompletionFilter.values().forEach { filter ->
+                FilterChip(
+                    selected = selectedCompletionFilter == filter,
+                    onClick = { onCompletionFilterSelected(filter) },
+                    label = { Text(filter.title) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun DateFilterField(
+    selectedDate: LocalDate?,
+    onDateSelected: (LocalDate) -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        OutlinedButton(
+            onClick = {
+                val date = selectedDate ?: LocalDate.now()
+                DatePickerDialog(
+                    context,
+                    { _, year, month, day ->
+                        onDateSelected(LocalDate.of(year, month + 1, day))
+                    },
+                    date.year,
+                    date.monthValue - 1,
+                    date.dayOfMonth
+                ).show()
+            },
+            modifier = Modifier.weight(1f)
+        ) {
+            Text(
+                selectedDate?.let {
+                    "${it.dayOfMonth.toString().padStart(2, '0')}." +
+                        "${it.monthValue.toString().padStart(2, '0')}.${it.year}"
+                } ?: "Фильтр по дате"
+            )
+        }
+
+        if (selectedDate != null) {
+            TextButton(onClick = onClear) {
+                Text("Сбросить")
+            }
+        }
+    }
+}
+
 @Composable
 fun TaskListScreen(
     tasks: List<TaskEntity>,
@@ -281,6 +406,25 @@ fun TaskListScreen(
     onAdd: () -> Unit,
     onCompletedChange: (Long, Boolean) -> Unit
 ) {
+    var selectedSubjectId by remember { mutableStateOf<Long?>(null) }
+    var selectedDate by remember { mutableStateOf<LocalDate?>(null) }
+    var completionFilter by remember { mutableStateOf(CompletionFilter.ALL) }
+
+    val selectedEpochDay = selectedDate?.toEpochDay()
+    val filteredTasks = tasks.filter { task ->
+        val matchesSubject = selectedSubjectId == null ||
+            task.subjectId == selectedSubjectId
+        val matchesDate = selectedEpochDay == null ||
+            task.deadlineEpochDay == selectedEpochDay
+        val matchesCompletion = when (completionFilter) {
+            CompletionFilter.ALL -> true
+            CompletionFilter.ACTIVE -> !task.isCompleted
+            CompletionFilter.COMPLETED -> task.isCompleted
+        }
+
+        matchesSubject && matchesDate && matchesCompletion
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -295,36 +439,67 @@ fun TaskListScreen(
 
         Spacer(Modifier.height(12.dp))
 
-        if (tasks.isEmpty()) {
-            Text("Список пуст")
-        } else {
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(tasks, key = { it.id }) { task ->
-                    val subjectName = subjects.firstOrNull { it.id == task.subjectId }?.name
-                        ?: "Без предмета"
+        TaskListFilterBar(
+            subjects = subjects,
+            selectedSubjectId = selectedSubjectId,
+            onSubjectSelected = { selectedSubjectId = it },
+            selectedCompletionFilter = completionFilter,
+            onCompletionFilterSelected = { completionFilter = it }
+        )
 
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpen(task) }
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+        Spacer(Modifier.height(8.dp))
+
+        DateFilterField(
+            selectedDate = selectedDate,
+            onDateSelected = { selectedDate = it },
+            onClear = { selectedDate = null }
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        when {
+            tasks.isEmpty() -> {
+                Text("Список пуст")
+            }
+
+            filteredTasks.isEmpty() -> {
+                Text("По выбранным фильтрам задач нет")
+            }
+
+            else -> {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(filteredTasks, key = { it.id }) { task ->
+                        val subjectName = subjects.firstOrNull {
+                            it.id == task.subjectId
+                        }?.name ?: "Без предмета"
+
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpen(task) }
                         ) {
-                            Text(
-                                task.title,
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text("Предмет: $subjectName")
-                            Text("Срок: ${LocalDate.ofEpochDay(task.deadlineEpochDay)}")
-                            TaskPriorityBadge(task.priority)
-                            TaskCompletionToggle(
-                                completed = task.isCompleted,
-                                onCompletedChange = { onCompletedChange(task.id, it) }
-                            )
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    task.title,
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Text("Предмет: $subjectName")
+                                Text(
+                                    "Срок: ${LocalDate.ofEpochDay(task.deadlineEpochDay)}"
+                                )
+                                TaskPriorityBadge(task.priority)
+                                TaskCompletionToggle(
+                                    completed = task.isCompleted,
+                                    onCompletedChange = {
+                                        onCompletedChange(task.id, it)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
