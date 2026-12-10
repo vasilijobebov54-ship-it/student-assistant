@@ -2,6 +2,11 @@ package com.example.studentassistant
 
 import android.app.DatePickerDialog
 import android.os.Bundle
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.AtomicFile
+import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -63,9 +68,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import java.time.LocalDate
 import java.net.URL
 import java.util.UUID
+import java.io.File
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLHandshakeException
 import org.json.JSONObject
@@ -124,7 +136,7 @@ fun StudentAssistantApp() {
     var isInitializing by remember { mutableStateOf(true) }
     var page by remember { mutableStateOf(AppPage.LIST) }
     var selectedTaskId by remember { mutableStateOf<Long?>(null) }
-    val assistantChat = remember { AssistantChatState() }
+    val assistantChat = remember(context) { AssistantChatState(context.applicationContext) }
 
     LaunchedEffect(repository) {
         if (repository.observeTasks().first().isEmpty()) {
@@ -847,12 +859,159 @@ fun TaskEditorForm(
 
 private data class AssistantMessage(val role: String, val text: String)
 
-private class AssistantChatState {
-    var key by mutableStateOf("")
+private data class AssistantThread(
+    val id: String = UUID.randomUUID().toString(),
+    val messages: List<AssistantMessage> = emptyList()
+) {
+    val title: String
+        get() = messages.firstOrNull { it.role == "user" }?.text
+            ?.replace('\n', ' ')?.take(48) ?: "Новый чат"
+}
+
+private class AssistantStorage(context: Context) {
+    private val chatFile = AtomicFile(File(context.noBackupFilesDir, "assistant_chats.json"))
+    private val keyFile = AtomicFile(File(context.noBackupFilesDir, "assistant_key.json"))
+    private val alias = "student_assistant_gigachat_v1"
+
+    private fun write(file: AtomicFile, value: String) {
+        val output = file.startWrite()
+        try {
+            output.write(value.toByteArray(Charsets.UTF_8))
+            file.finishWrite(output)
+        } catch (e: Exception) {
+            file.failWrite(output)
+            throw e
+        }
+    }
+
+    private fun secretKey(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = store.getKey(alias, null) as? SecretKey
+        if (existing != null) return existing
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            .apply {
+                init(
+                    KeyGenParameterSpec.Builder(
+                        alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                    ).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .setKeySize(256)
+                        .build()
+                )
+            }.generateKey()
+    }
+
+    fun saveKey(value: String) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        write(keyFile, JSONObject()
+            .put("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+            .put("data", Base64.encodeToString(encrypted, Base64.NO_WRAP)).toString())
+    }
+
+    fun loadKey(): String {
+        if (!keyFile.baseFile.exists()) return ""
+        val data = JSONObject(String(keyFile.readFully(), Charsets.UTF_8))
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            Cipher.DECRYPT_MODE, secretKey(),
+            GCMParameterSpec(128, Base64.decode(data.getString("iv"), Base64.NO_WRAP))
+        )
+        return String(cipher.doFinal(Base64.decode(data.getString("data"), Base64.NO_WRAP)), Charsets.UTF_8)
+    }
+
+    fun loadChats(): Pair<List<AssistantThread>, String?> {
+        if (!chatFile.baseFile.exists()) return emptyList<AssistantThread>() to null
+        val root = JSONObject(String(chatFile.readFully(), Charsets.UTF_8))
+        val rows = root.getJSONArray("threads")
+        val threads = (0 until rows.length()).map { i ->
+            val row = rows.getJSONObject(i)
+            val history = row.getJSONArray("messages")
+            AssistantThread(row.getString("id"), (0 until history.length()).map { j ->
+                val message = history.getJSONObject(j)
+                AssistantMessage(message.getString("role"), message.getString("text"))
+            })
+        }
+        return threads to root.optString("selected").takeIf { it.isNotBlank() }
+    }
+
+    fun saveChats(threads: List<AssistantThread>, selectedId: String) {
+        val rows = JSONArray()
+        threads.forEach { thread ->
+            val history = JSONArray()
+            thread.messages.forEach { message ->
+                history.put(JSONObject().put("role", message.role).put("text", message.text))
+            }
+            rows.put(JSONObject().put("id", thread.id).put("messages", history))
+        }
+        write(chatFile, JSONObject().put("selected", selectedId).put("threads", rows).toString())
+    }
+}
+
+private class AssistantChatState(context: Context) {
+    private val storage = AssistantStorage(context)
+    private val restored = runCatching { storage.loadChats() }
+    private val restoredKey = runCatching { storage.loadKey() }
+    var key by mutableStateOf(restoredKey.getOrDefault(""))
+        private set
+    var threads by mutableStateOf(restored.getOrNull()?.first.orEmpty().ifEmpty { listOf(AssistantThread()) })
+        private set
+    var selectedId by mutableStateOf(
+        restored.getOrNull()?.second?.takeIf { id -> threads.any { it.id == id } } ?: threads.first().id
+    )
+        private set
     var draft by mutableStateOf("")
-    var messages by mutableStateOf<List<AssistantMessage>>(emptyList())
     var loading by mutableStateOf(false)
-    var error by mutableStateOf("")
+    var error by mutableStateOf(
+        when {
+            restored.isFailure -> "Не удалось открыть историю чатов."
+            restoredKey.isFailure -> "Не удалось восстановить ключ. Введи его заново."
+            else -> ""
+        }
+    )
+    var revealReply by mutableStateOf(false)
+    var messages: List<AssistantMessage>
+        get() = threads.first { it.id == selectedId }.messages
+        set(value) {
+            threads = threads.map { if (it.id == selectedId) it.copy(messages = value) else it }
+        }
+
+    fun saveKey(value: String): Boolean {
+        return try {
+            storage.saveKey(value)
+            key = value
+            error = ""
+            true
+        } catch (e: Exception) {
+            error = "Не удалось сохранить ключ."
+            false
+        }
+    }
+
+    fun persist() {
+        try {
+            storage.saveChats(threads, selectedId)
+        } catch (e: Exception) {
+            error = "Не удалось сохранить историю на устройстве."
+        }
+    }
+
+    fun select(id: String) {
+        if (loading || threads.none { it.id == id }) return
+        selectedId = id
+        draft = ""
+        error = ""
+        revealReply = false
+        persist()
+    }
+
+    fun newChat() {
+        if (loading) return
+        val empty = threads.firstOrNull { it.messages.isEmpty() }
+        val thread = empty ?: AssistantThread().also { threads = listOf(it) + threads }
+        select(thread.id)
+    }
 }
 
 @Composable
@@ -862,6 +1021,9 @@ private fun StudyAssistantScreen(
     chat: AssistantChatState
 ) {
     var showKeyDialog by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
+    var visibleChars by remember { mutableStateOf(0) }
+    var dots by remember { mutableStateOf(1) }
     var keyDraft by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -883,9 +1045,55 @@ private fun StudyAssistantScreen(
         showKeyDialog = true
     }
 
-    LaunchedEffect(chat.messages.size, chat.loading) {
+    LaunchedEffect(chat.selectedId, chat.messages.size, chat.loading) {
         val count = 1 + chat.messages.size + if (chat.loading) 1 else 0
         listState.animateScrollToItem(count - 1)
+    }
+    LaunchedEffect(chat.loading) {
+        while (chat.loading) {
+            dots = dots % 3 + 1
+            delay(350)
+        }
+    }
+    LaunchedEffect(chat.selectedId, chat.revealReply, chat.messages.size) {
+        if (chat.revealReply) {
+            val reply = chat.messages.lastOrNull()?.text.orEmpty()
+            visibleChars = 0
+            while (visibleChars < reply.length) {
+                visibleChars = (visibleChars + 3).coerceAtMost(reply.length)
+                if (visibleChars % 24 == 0) listState.scrollToItem(chat.messages.size)
+                delay(18)
+            }
+            chat.revealReply = false
+        }
+    }
+
+    if (showHistory) {
+        AlertDialog(
+            onDismissRequest = { showHistory = false },
+            title = { Text("История чатов") },
+            text = {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().height(300.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(chat.threads, key = { it.id }) { thread ->
+                        TextButton(
+                            onClick = {
+                                chat.select(thread.id)
+                                showHistory = false
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (thread.id == chat.selectedId) "• ${thread.title}" else thread.title)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showHistory = false }) { Text("Закрыть") }
+            }
+        )
     }
 
     if (showKeyDialog) {
@@ -897,7 +1105,7 @@ private fun StudyAssistantScreen(
             title = { Text("Ключ GigaChat") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Ключ хранится только до закрытия приложения.")
+                    Text("Введи ключ один раз. Он сохраняется в зашифрованном виде на этом устройстве.")
                     OutlinedTextField(
                         value = keyDraft,
                         onValueChange = { keyDraft = it },
@@ -907,16 +1115,19 @@ private fun StudyAssistantScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text("В GigaChat передаются сообщения и до 30 активных задач.")
+                    if (chat.error.isNotBlank()) {
+                        Text(chat.error, color = MaterialTheme.colorScheme.error)
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
                     enabled = keyDraft.isNotBlank(),
                     onClick = {
-                        chat.key = keyDraft.trim()
-                        keyDraft = ""
-                        chat.error = ""
-                        showKeyDialog = false
+                        if (chat.saveKey(keyDraft.trim())) {
+                            keyDraft = ""
+                            showKeyDialog = false
+                        }
                     }
                 ) { Text("Сохранить") }
             },
@@ -937,19 +1148,18 @@ private fun StudyAssistantScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("GigaChat", style = MaterialTheme.typography.titleMedium)
+            TextButton(
+                enabled = !chat.loading,
+                onClick = { showHistory = true }
+            ) { Text("Чаты") }
             Row {
                 TextButton(
                     enabled = !chat.loading,
                     onClick = { openKeyDialog() }
                 ) { Text(if (chat.key.isBlank()) "Подключить" else "API-ключ") }
                 TextButton(
-                    enabled = !chat.loading && chat.messages.isNotEmpty(),
-                    onClick = {
-                        chat.messages = emptyList()
-                        chat.draft = ""
-                        chat.error = ""
-                    }
+                    enabled = !chat.loading,
+                    onClick = { chat.newChat() }
                 ) { Text("Новый чат") }
             }
         }
@@ -969,12 +1179,16 @@ private fun StudyAssistantScreen(
                 }
                 AssistantBubble(AssistantMessage("assistant", greeting))
             }
-            items(chat.messages) { message ->
-                AssistantBubble(message)
+            items(chat.messages.size) { index ->
+                val message = chat.messages[index]
+                val reveal = chat.revealReply && index == chat.messages.lastIndex && message.role == "assistant"
+                AssistantBubble(
+                    if (reveal) message.copy(text = message.text.take(visibleChars)) else message
+                )
             }
             if (chat.loading) {
                 item {
-                    Text("Ассистент печатает…", style = MaterialTheme.typography.bodySmall)
+                    Text("Ассистент печатает" + ".".repeat(dots), style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -1013,6 +1227,7 @@ private fun StudyAssistantScreen(
                             val subject = subjects.firstOrNull { it.id == task.subjectId }?.name ?: "Без предмета"
                             "${task.title.take(200)} | ${subject.take(100)} | ${LocalDate.ofEpochDay(task.deadlineEpochDay)} | ${task.priority.name}"
                         }.ifBlank { "Нет активных задач" }
+                        chat.revealReply = false
                         chat.messages = pending
                         chat.draft = ""
                         chat.error = ""
@@ -1020,7 +1235,10 @@ private fun StudyAssistantScreen(
                         scope.launch {
                             try {
                                 val reply = requestGigaChat(requestKey, pending, taskSummary, today)
+                                visibleChars = 0
                                 chat.messages = pending + AssistantMessage("assistant", reply)
+                                chat.revealReply = true
+                                chat.persist()
                             } catch (e: CancellationException) {
                                 chat.messages = previous
                                 chat.draft = question
