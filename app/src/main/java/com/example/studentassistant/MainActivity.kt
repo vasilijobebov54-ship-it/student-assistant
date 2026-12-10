@@ -914,7 +914,7 @@ private fun StudyAssistantScreen(tasks: List<TaskEntity>, subjects: List<Subject
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: SSLHandshakeException) {
-                        answer = "Не удалось проверить сертификат. Установите официальный корневой сертификат НУЦ Минцифры и повторите запрос."
+                        answer = "Не удалось установить защищённое соединение с GigaChat. Проверьте дату и время устройства и подключение к интернету."
                     } catch (e: AssistantApiException) {
                         answer = "GigaChat: ошибка ${e.code}. Проверьте ключ, доступ к модели и лимит запросов."
                     } catch (e: Exception) {
