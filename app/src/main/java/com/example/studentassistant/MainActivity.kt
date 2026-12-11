@@ -10,6 +10,7 @@ import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +38,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -70,6 +72,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import java.time.LocalDate
+import kotlin.math.roundToInt
 import java.net.URL
 import java.util.UUID
 import java.io.File
@@ -438,6 +441,50 @@ fun DateFilterField(
 }
 
 @Composable
+private fun TaskProgressCard(tasks: List<TaskEntity>) {
+    val total = tasks.size
+    val completed = tasks.count { it.isCompleted }
+    val progress = if (total == 0) 0f else completed.toFloat() / total
+    val percent = (progress * 100).roundToInt()
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress,
+        label = "taskProgress"
+    )
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Прогресс всех задач", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "$percent%",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            LinearProgressIndicator(
+                progress = { animatedProgress },
+                modifier = Modifier.fillMaxWidth().height(8.dp)
+            )
+            Text(
+                when {
+                    total == 0 -> "Добавьте первую задачу"
+                    completed == total -> "Выполнены все задачи ($completed из $total)"
+                    else -> "Выполнено: $completed из $total"
+                },
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+    }
+}
+
+@Composable
 fun TaskListScreen(
     tasks: List<TaskEntity>,
     subjects: List<SubjectEntity>,
@@ -475,6 +522,10 @@ fun TaskListScreen(
         ) {
             Text("Добавить задачу")
         }
+
+        Spacer(Modifier.height(12.dp))
+
+        TaskProgressCard(tasks)
 
         Spacer(Modifier.height(12.dp))
 
