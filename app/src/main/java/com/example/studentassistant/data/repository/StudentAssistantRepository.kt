@@ -5,6 +5,7 @@ import com.example.studentassistant.data.dao.TaskDao
 import com.example.studentassistant.data.entity.SubjectEntity
 import com.example.studentassistant.data.entity.TaskEntity
 import kotlinx.coroutines.flow.Flow
+import java.time.LocalDate
 
 /**
  * Общая точка доступа к локальным задачам и предметам.
@@ -39,11 +40,45 @@ class StudentAssistantRepository(
 
     suspend fun updateTask(task: TaskEntity) {
         require(task.title.isNotBlank()) { "Название задачи не может быть пустым" }
-        taskDao.update(task.copy(title = task.title.trim()))
+
+        // Сверяемся с записью в базе, а не только с данными формы.
+        // Так мы не потеряем дату выполнения, когда пользователь
+        // редактирует название или срок уже выполненной задачи.
+        val existingTask = taskDao.findById(task.id)
+
+        val completionDate = when {
+            // Активная задача не должна иметь дату выполнения.
+            !task.isCompleted -> null
+
+            // Если запись уже была выполнена, сохраняем её дату.
+            // В том числе сохраняем null у старых задач: неизвестную
+            // историческую дату нельзя заменять сегодняшней.
+            existingTask?.isCompleted == true -> existingTask.completedAtEpochDay
+
+            // Если задача стала выполненной при обновлении,
+            // фиксируем текущий день.
+            else -> LocalDate.now().toEpochDay()
+        }
+
+        taskDao.update(
+            task.copy(
+                title = task.title.trim(),
+                completedAtEpochDay = completionDate
+            )
+        )
     }
 
     suspend fun setTaskCompleted(taskId: Long, completed: Boolean) {
-        taskDao.updateCompletion(taskId, completed)
+        // Фиксируем локальную календарную дату именно в момент
+        // изменения статуса. При снятии отметки передаём null,
+        // чтобы задача больше не попадала в статистику выполненных.
+        val completionDate = if (completed) {
+            LocalDate.now().toEpochDay()
+        } else {
+            null
+        }
+
+        taskDao.updateCompletion(taskId, completed, completionDate)
     }
 
     suspend fun deleteTask(task: TaskEntity) {

@@ -29,5 +29,16 @@ data class TaskEntity(
     // LocalDate.toEpochDay(): формат не зависит от локали устройства.
     val deadlineEpochDay: Long,
     val isCompleted: Boolean = false,
-    val priority: TaskPriority = TaskPriority.MEDIUM
+    val priority: TaskPriority = TaskPriority.MEDIUM,
+
+    /**
+     * Фактический день, когда пользователь завершил задачу.
+     *
+     * Храним LocalDate.toEpochDay(), чтобы дата не зависела
+     * от формата отображения и языка устройства.
+     *
+     * null означает, что задача активна или дата её выполнения
+     * неизвестна (например, у задач из старой версии приложения).
+     */
+    val completedAtEpochDay: Long? = null
 )

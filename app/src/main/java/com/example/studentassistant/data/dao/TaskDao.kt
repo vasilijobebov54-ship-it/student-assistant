@@ -22,6 +22,12 @@ interface TaskDao {
     @Query("SELECT * FROM tasks WHERE subjectId = :subjectId ORDER BY deadlineEpochDay ASC, id ASC")
     fun observeBySubject(subjectId: Long): Flow<List<TaskEntity>>
 
+    // Получаем текущее состояние задачи перед редактированием.
+    // Это позволяет репозиторию сохранить исходную дату выполнения,
+    // даже если пользователь меняет только название или срок.
+    @Query("SELECT * FROM tasks WHERE id = :taskId LIMIT 1")
+    suspend fun findById(taskId: Long): TaskEntity?
+
     @Query("SELECT * FROM tasks WHERE deadlineEpochDay = :epochDay ORDER BY id ASC")
     fun observeByDate(epochDay: Long): Flow<List<TaskEntity>>
 
@@ -43,6 +49,30 @@ interface TaskDao {
     @Delete
     suspend fun delete(task: TaskEntity)
 
-    @Query("UPDATE tasks SET isCompleted = :completed WHERE id = :taskId")
-    suspend fun updateCompletion(taskId: Long, completed: Boolean): Int
+    /**
+     * Меняет статус задачи и одновременно обновляет дату её выполнения.
+     *
+     * Если задачу отмечают выполненной впервые, сохраняем переданную дату.
+     * COALESCE не перезаписывает уже существующую дату при повторном
+     * вызове с completed = true.
+     *
+     * При возврате задачи в активные completedAtEpochDay очищается.
+     */
+    @Query(
+        """
+        UPDATE tasks
+        SET isCompleted = :completed,
+            completedAtEpochDay = CASE
+                WHEN :completed = 1
+                    THEN COALESCE(completedAtEpochDay, :completedAtEpochDay)
+                ELSE NULL
+            END
+        WHERE id = :taskId
+        """
+    )
+    suspend fun updateCompletion(
+        taskId: Long,
+        completed: Boolean,
+        completedAtEpochDay: Long?
+    ): Int
 }
